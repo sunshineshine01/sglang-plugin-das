@@ -10,6 +10,7 @@ def _register(registry=None):
         "wan_sla", "loader.integration", "platform", "config_compat",
         "profiling", "attention", "minimax_h3", "qknorm_rope", "usp",
         "varlen_attention", "component_offload", "vae_parallel_encode",
+        "vae_encode_bf16",
     ):
         import_module(f"hcu_sglang.multimodal_gen.{name}").register_hooks(registry)
 
