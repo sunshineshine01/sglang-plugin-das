@@ -90,6 +90,7 @@
     "sglang.multimodal_gen.configs.sample.sampling_params.SamplingParams.from_pretrained",
     "sglang.multimodal_gen.configs.sample.sampling_params.SamplingParams.from_user_sampling_params_args",
     "sglang.multimodal_gen.runtime.layers.attention.backends.aiter.AITerImpl.forward_varlen",
+    "sglang.multimodal_gen.runtime.layers.attention.backends.flash_attn_2.FlashAttention2Impl.forward_varlen",
     "sglang.multimodal_gen.runtime.layers.attention.backends.sparse_linear_attn.SparseLinearAttentionImpl.forward",
     "sglang.multimodal_gen.runtime.layers.attention.backends.sparse_linear_attn._initialize_linear_attention",
     "sglang.multimodal_gen.runtime.layers.attention.turbo_layer.MinimalA2AAttnOp.__init__",
