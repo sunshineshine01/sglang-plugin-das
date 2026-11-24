@@ -8,7 +8,7 @@ from importlib.util import find_spec
 def _register(registry=None):
     for name in (
         "wan_sla", "loader.integration", "platform", "config_compat",
-        "profiling", "attention", "minimax_h3", "qknorm_rope",
+        "profiling", "attention", "minimax_h3", "qknorm_rope", "usp",
     ):
         import_module(f"hcu_sglang.multimodal_gen.{name}").register_hooks(registry)
 
