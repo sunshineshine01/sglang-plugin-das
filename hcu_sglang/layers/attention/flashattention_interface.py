@@ -248,6 +248,17 @@ def flash_attn_varlen_func(
 ):
     from flash_attn import flash_attn_varlen_func as hcu_flash_attn_varlen_func
 
+    # Only pass the descale factors when fp8 inputs actually use them;
+    # older flash_attn varlen builds do not accept these kwargs.
+    descale_kwargs = (
+        {}
+        if q_descale is None and k_descale is None and v_descale is None
+        else {
+            "q_descale": q_descale,
+            "k_descale": k_descale,
+            "v_descale": v_descale,
+        }
+    )
     result = hcu_flash_attn_varlen_func(
         q=q,
         k=k,
@@ -260,6 +271,7 @@ def flash_attn_varlen_func(
         causal=causal,
         return_attn_probs=return_softmax_lse,
         softcap=softcap,
+        **descale_kwargs,
     )
     return _apply_out(result, out, return_softmax_lse)
 

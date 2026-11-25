@@ -4434,3 +4434,7 @@ RDMA 与注册通信缓冲区仍待服务验证。
 ## 2026-11-23 PR 拆分检查
 
 LightOP MQA planner 修复独立分支重新通过4项接线测试（CPU张量、设备可见）和3项gfx938 GPU/变输入Graph回归。隐藏设备时接线测试收集遇到上游 cutlass_fp8_supported 的 NoneType 比较错误，原失败保留，不记作通过。完整CPU unittest复测195项，仍为3项导入错误、13项跳过。L0与导览快照检查通过；未执行浏览器视觉验收。adapter节点门禁与triage失败另列于两仓PR说明，未以模型精度结果覆盖这些失败。仅准备Draft评审，未重复提交已有RoPE/TopK实现。
+
+## 2026-11-25 MiniMax-H3 image varlen FA2 的 Q/K/V descale 透传
+
+移植 sglang-das 310be67f68（release_v0.5.18_MiniMax_H3_Image，"feat(hcu): pass Q/K/V descale scales through varlen FA2 attention backends"）。fork 在 flash_attn_2.py 的 `FlashAttention2Impl.forward_varlen` 与 kernels 层 `flash_attn_varlen_func` 增加可选 q/k/v descale 形参并按"三者为空则不传"的条件字典转发给 flash-attn wheel；插件对应两处：`varlen_attention.py` 的 AROUND hook 增加 descale 形参（非 HCU 调 original 时按官方签名省略），HCU 分支构造 descale_kwargs 传入 `flash_attn_varlen_func_interface`（官方 0.5.22 该名字直接来自 wheel，可接受 descale kwargs，由 flash_attn_with_kvcache 既有调用证明）；`flashattention_interface.flash_attn_varlen_func`（sglang.kernels.ops.attention.flash_attention.flash_attn_varlen_func 的替换层）补齐同样转发。本提交不新增 hook 目标，合同文件不变；descale 仅供后续 fp8 attention 消费，bf16 路径 descale 全空、行为不变。本机无 torch/HCU，验证限于静态套件（见系列末条目）；GPU 上 fp8 数值与 wheel 兼容性未验证。

@@ -17,6 +17,9 @@ def around_fa2_forward_varlen(
     cu_seqlens,
     max_seqlen,
     cu_seqlens_host=None,
+    q_descale=None,
+    k_descale=None,
+    v_descale=None,
 ):
     if not is_hcu():
         return original(
@@ -32,6 +35,17 @@ def around_fa2_forward_varlen(
     from sglang.multimodal_gen.runtime.layers.attention.backends import flash_attn_2
 
     cu_seqlens = cu_seqlens.to(device=query.device, dtype=torch.int32).contiguous()
+    # Descale factors are only forwarded for fp8 inputs; flash-attn builds
+    # without fp8 support do not accept these kwargs.
+    descale_kwargs = (
+        {}
+        if q_descale is None and k_descale is None and v_descale is None
+        else {
+            "q_descale": q_descale,
+            "k_descale": k_descale,
+            "v_descale": v_descale,
+        }
+    )
     output = flash_attn_2.flash_attn_varlen_func_interface(
         query,
         key,
@@ -43,6 +57,7 @@ def around_fa2_forward_varlen(
         dropout_p=self.dropout_p,
         softmax_scale=self.softmax_scale,
         causal=self.causal,
+        **descale_kwargs,
     )
     return output[0] if isinstance(output, tuple) else output
 
