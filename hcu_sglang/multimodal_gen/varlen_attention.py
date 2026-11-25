@@ -34,6 +34,20 @@ def around_fa2_forward_varlen(
 
     from sglang.multimodal_gen.runtime.layers.attention.backends import flash_attn_2
 
+    if q_descale is None and k_descale is None and v_descale is None:
+        from hcu_sglang.multimodal_gen import minimax_h3, minimax_h3_quant
+
+        if minimax_h3.is_fp8_attention_armed():
+            (
+                query,
+                key,
+                value,
+                q_descale,
+                k_descale,
+                v_descale,
+            ) = minimax_h3_quant._quantize_varlen_qkv_fp8(
+                query, key, value, cu_seqlens
+            )
     cu_seqlens = cu_seqlens.to(device=query.device, dtype=torch.int32).contiguous()
     # Descale factors are only forwarded for fp8 inputs; flash-attn builds
     # without fp8 support do not accept these kwargs.

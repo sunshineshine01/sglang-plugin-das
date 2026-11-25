@@ -106,6 +106,8 @@
     "sglang.multimodal_gen.runtime.models.dits.minimax_h3.MiniMaxH3DiTModel.post_load_weights",
     "sglang.multimodal_gen.runtime.models.dits.minimax_h3._apply_qk_norm",
     "sglang.multimodal_gen.runtime.models.dits.minimax_h3._apply_rope_qk",
+    "sglang.multimodal_gen.runtime.models.dits.minimax_h3._minimax_h3_attention_core_bcg",
+    "sglang.multimodal_gen.runtime.models.dits.minimax_h3._minimax_h3_attention_core_impl",
     "sglang.multimodal_gen.runtime.models.dits.wanvideo.WanTransformer3DModel.__init__",
     "sglang.multimodal_gen.runtime.models.vaes.minimax_h3.MiniMaxH3VideoVAE.__init__",
     "sglang.multimodal_gen.runtime.models.vaes.minimax_h3.MiniMaxH3VideoVAE.encode",
