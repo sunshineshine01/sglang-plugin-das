@@ -4456,3 +4456,23 @@ LightOP MQA planner 修复独立分支重新通过4项接线测试（CPU张量�
 效果：HCU 上 MiniMaxH3QuantLinearMethod / MiniMaxH3Int8LinearMethod / MiniMaxH3Fp8LinearMethod（apply 调模块级 linear / linear_fp8，运行时经注册后的模块属性解析）收到 nextpow2(K)<=16384 且行距可大于 K 或为零的输入时走 Triton fast path，不再因 K>8192 直接落入 Torch 慢路径；非 HCU 行为与官方完全一致。同步：`__init__.py` 注册列表新增 "minimax_h3_quant"；合同文件新增上述四个 target（ASCII 序）。
 
 验证：l0_gate 与 py_compile 通过；unittest 与改动前基线逐项一致（12 项错误 / 21 项跳过，均为本机无 torch/GPU 的环境性失败）。未验证：GPU 上分派边界（nextpow2(K)=16384、K 非 16 对齐、行距大于 K 与零行距、int32 寻址上限）与数值等价；fork 声称（提交说明）K=14336 时 INT8/FP8 complete Linear 提速约 2 倍、449 项量化与 80 项 Linear 用例 bitwise 对齐，本轮仅静态文本比对复核，未在 GPU 复跑。
+
+## 2026-11-26 sglang-das 0.5.22 分支 layerwise offload 辅助补提交
+
+sglang-das release_v0.5.22_MiniMax_H3_Image 工作区遗留的 `python/sglang/multimodal_gen/runtime/managers/memory_managers/layerwise_offload.py` +469 行（前一轮会话 9ae7a073e9 cherry-pick 7426a4bc14 时冲突解决后被留在工作区未提交）。本轮逐符号比对确认其内容为 v0.5.18 分支该文件相对 v0.5.22 基线缺失的全部 14 个顶层符号（writeback/refresh helper、`iter_materialized_weights`、`configure_layerwise_offload_modules` 等），且 HEAD 已提交的 lora/pipeline.py 与 test_layerwise_offload.py 均在 import/调用这些符号——缺此文件时 HEAD 处于 import 即失败状态。两处相对 v0.5.18 源的适配（LoRA 别名占位符跳过、`configure_layerwise_offload_modules` 的 pin_budget 形参）正是 HEAD 已提交测试所调用的形态。已提交为 96c8d21046，sglang-das 工作区恢复干净。
+
+## 2026-11-26 MiniMax-H3 JIT fused QKNorm+RoPE 启用 HCU（022824c505）
+
+移植 sglang-das 022824c505（release_v0.5.18_MiniMax_H3_Image，"feat(hcu): enable JIT fused QKNorm+RoPE on ROCm/HCU"）。fork 侧改动（kernels/jit/csrc/diffusion/qknorm_rope.cuh 的 gfx938 修复、qknorm_rope_jit.py 去掉 `is_hcu()` 短路 gate、minimax_h3.py 构造器允许 `is_hip()`）直接 cherry-pick 进 sglang-das release_v0.5.22_MiniMax_H3_Image 为 7043ad50bd，冲突仅构造器注释，两边注释合并保留。
+
+插件落地（3166dbf）：`hcu_sglang/jit_overlay/csrc/diffusion/qknorm_rope.cuh` 打入同四处 gfx938 修复（warp kernel 两处 `__shfl_sync` 显式 `kWarpThreads`、两处 fp32x2 结构化绑定改 `.x/.y`；overlay 基于更新的官方 0.5.22 文件，官方新增的 row-lane kernel 不在本提交范围、仍由 try-compile 回退兜底）。`can_use_fused_inplace_qknorm_rope` 的 AROUND hook 由"HCU 强制 False"翻转为：非 HCU 直通 original；HCU 时在调用窗口内临时把 `qknorm_rope_jit.is_hcu` 置为返回 False 的闭包（try/finally 复位），让官方 dtype/shape 检查与 JIT try-compile 原样执行、失败自动回退分离路径。官方 0.5.22 构造器仍以 `current_platform.is_cuda()` 先行短路，故新增 `MiniMaxH3Attention.__init__` 的 AROUND hook（Qwen GDN `__init__` hook 同模式）：original 执行后在 HCU 上用 arch 入参重算 `self._use_fused_qknorm_rope`（经被 hook 的 gate，head_dim/rope_dim/dtype 与官方调用点一致）。合同文件新增该 `__init__` target。
+
+## 2026-11-26 MiniMax-H3 bit-exact fused RMSNorm + indexed adaLN（317edc040a）
+
+移植 sglang-das 317edc040a（release_v0.5.18_MiniMax_H3_Image，"feat(hcu): bit-exact fused RMSNorm + indexed adaLN modulation for MiniMax-H3 Image"）。v0.5.18 fork 把 bit-exact Triton kernel 落在 kernels/ops/diffusion 并改三处 DiT 调用点；官方 0.5.22 已把这三处调用点重构为模块级 `_modulate_rmsnorm_scale_shift` 包装（自带 request-gated fused quality 路径，非 bit-exact，保持不动），故本条目整体落插件、不改 fork：kernel 经该包装的 AROUND hook 驱动，与 minimax_h3_quant 的落位先例一致。
+
+插件落地（cdbbb23）：新建 `hcu_sglang/multimodal_gen/minimax_h3_rmsnorm_modulate.py`，wave64 aten 归约几何的 Triton kernel（`_split_halves`/`_fold_halves`/`_rmsnorm_indexed_scale_shift_kernel`）、`can_use_fused_rmsnorm_indexed_scale_shift` 守卫与 `fused_rmsnorm_indexed_scale_shift` 入口原样移植，仅适配 import（`round_bf16_to_fp32` 官方 0.5.22 位于 `sglang.kernels.numerics`；`BitExactFusionGate`、`indexed_scale_shift_bf16_` 直接用官方 diffusion 导出）。AROUND hook：HCU 且非 request-gated fused、非 fused_fp32、dtype 为 bf16、norm.weight 存在、gate `can_attempt_once` 且守卫通过时，经官方 `BitExactFusionGate.run`（以 `indexed_scale_shift_bf16_(norm(x), ...)` eager 链为 reference，sig=(shape,dtype)）执行 fused kernel，verify 成功前每次都比对、失败/异常自动降级回 original；其余情形（非 HCU、fused、fused_fp32、FP32 AdaLN 表、布局不满足等）一律直通 original。`__init__.py` 注册列表新增 "minimax_h3_rmsnorm_modulate"；合同文件新增 `_modulate_rmsnorm_scale_shift` target（ASCII 序）。
+
+## 2026-11-26 系列验证边界
+
+本日三条均为静态验证：sglang-das 侧 py 可编译性未逐文件复跑（fork 分支无静态门禁套件）；插件侧 l0_gate 通过、py_compile 通过，unittest 200 项与改动前基线逐项一致（12 项错误 / 21 项跳过，均为本机无 torch/GPU 的环境性失败）。未验证：gfx938 上 QKNorm+RoPE JIT kernel 的编译与数值、构造器重算后的 fused 分派、RMSNorm+modulate kernel 的 bit-exact 等价与 BitExactFusionGate 首次验证窗口行为、row-lane kernel 在 HIP 的编译回退路径。GPU 验证须在 HCU 主机执行。
