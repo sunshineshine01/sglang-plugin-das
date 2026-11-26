@@ -9,6 +9,7 @@ def _register(registry=None):
     for name in (
         "wan_sla", "loader.integration", "platform", "config_compat",
         "profiling", "attention", "minimax_h3", "minimax_h3_quant",
+        "minimax_h3_rmsnorm_modulate",
         "qknorm_rope", "usp", "varlen_attention", "component_offload",
         "vae_parallel_encode", "vae_encode_bf16",
     ):
