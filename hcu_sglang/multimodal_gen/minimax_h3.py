@@ -144,6 +144,27 @@ def around_minimax_h3_attention_core(
         _fp8_attention_armed = False
 
 
+def around_minimax_h3_attention_init(
+    original: Callable[..., Any], module: Any, arch: Any, *args: Any, **kwargs: Any
+):
+    result = original(module, arch, *args, **kwargs)
+    if is_hcu():
+        import torch
+        from sglang.kernels.ops.diffusion.rope.qknorm_rope_jit import (
+            can_use_fused_inplace_qknorm_rope,
+        )
+
+        module._use_fused_qknorm_rope = can_use_fused_inplace_qknorm_rope(
+            arch.attention_head_dim,
+            6 * arch.rope_inv_freq_len,
+            True,
+            torch.bfloat16,
+            cache_dtype=torch.bfloat16,
+            round_norm_before_rope=True,
+        )
+    return result
+
+
 def register_hooks(registry=None) -> None:
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
@@ -177,6 +198,12 @@ def register_hooks(registry=None) -> None:
         "sglang.multimodal_gen.runtime.models.dits.minimax_h3."
         "_minimax_h3_attention_core_bcg",
         around_minimax_h3_attention_core,
+        HookType.AROUND,
+    )
+    HookRegistry.register(
+        "sglang.multimodal_gen.runtime.models.dits.minimax_h3."
+        "MiniMaxH3Attention.__init__",
+        around_minimax_h3_attention_init,
         HookType.AROUND,
     )
     HookRegistry.register(

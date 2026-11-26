@@ -10,9 +10,17 @@ from hcu_sglang.utils.detection import is_hcu
 def around_can_use_fused_inplace_qknorm_rope(
     original: Callable[..., bool], *args: Any, **kwargs: Any
 ) -> bool:
-    if is_hcu():
-        return False
-    return original(*args, **kwargs)
+    if not is_hcu():
+        return original(*args, **kwargs)
+
+    import sglang.kernels.ops.diffusion.rope.qknorm_rope_jit as qknorm_rope_jit
+
+    original_is_hcu = qknorm_rope_jit.is_hcu
+    qknorm_rope_jit.is_hcu = lambda: False
+    try:
+        return original(*args, **kwargs)
+    finally:
+        qknorm_rope_jit.is_hcu = original_is_hcu
 
 
 def register_hooks(registry=None) -> None:

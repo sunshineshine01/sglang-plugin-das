@@ -107,6 +107,7 @@
     "sglang.multimodal_gen.runtime.managers.memory_managers.component_residency_strategies.ComponentOffloadStrategy.prefetch_for_use",
     "sglang.multimodal_gen.runtime.managers.memory_managers.component_residency_strategies.ComponentOffloadStrategy.prepare_for_use",
     "sglang.multimodal_gen.runtime.models.dits.ltx_2.LTX2Attention.forward",
+    "sglang.multimodal_gen.runtime.models.dits.minimax_h3.MiniMaxH3Attention.__init__",
     "sglang.multimodal_gen.runtime.models.dits.minimax_h3.MiniMaxH3DiTModel.post_load_weights",
     "sglang.multimodal_gen.runtime.models.dits.minimax_h3._apply_qk_norm",
     "sglang.multimodal_gen.runtime.models.dits.minimax_h3._apply_rope_qk",
