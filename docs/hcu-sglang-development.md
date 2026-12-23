@@ -8097,6 +8097,20 @@ torch_sdpa，关闭 Cache-DiT 和 torch.compile。B1，1920×1088，121 帧，24
 - 验证：在 BW100（64 CU，gfx936）与 BW150（80 CU，gfx936）两套环境（Python 3.10.12、PyTorch 2.11.0+dtk2604、Triton 3.6.0+dtk2604、SGLang 0.5.18+dtk2604）通过 `python3 ci/l0_gate.py` 与 `tests/test_hcu_host_pool_ptrs.py`（5/5）；两机单卡对 13 层转置 K/V 主机缓冲执行 `cudaHostRegister(ptr, nbytes, 2)`，直调 HIP 与委托宿主转换均 13/13 通过，Triton 设备解引用读回一致，模拟 `+4 GiB` 偏移一致，注册与注销均返回 0。本地运行 `python3 tools/build_guide.py` 及 `--check` 通过，按主分支近期 PR 处理保留 `architecture.html` 原快照。
 - 验证范围：同源主机指针表转换修复已在真实非同址映射部署环境中解决 `Virtual Memory Fault` 报错；本 PR 另在 BW100、BW150 实卡与离线单测中完整覆盖了 `make_kernel_ptr_table` / `kernel_accessible_host_ptr` 委托、`hipHostGetDevicePointer` 直调、13 层转置切片设备解引用读回、非同址偏移映射及错误码/空指针拒绝回退。合入前 `sglang 1.0.0` 全量容器单测由 PR 的 `ci-hcu` CI 覆盖。
 
+## 2026-12-22 MiniMax-H3 FA2 直接读取 QKV 视图
+
+`HcuFlashAttention2Impl.forward_varlen` 默认沿用连续化处理。设置 `SGLANG_ENABLE_DIFFUSION_MINIMAX_H3_FA2_STRIDED_QKV=1` 后，gfx938 上符合条件的 BF16 推理可直接使用 Ulysses 交换后的 QKV 视图。8 卡 5 秒 50 步验证中，rank 0 四个采样步的目标复制从 600 次降至 0 次，成片逐字节一致。10 秒和 15 秒仅验证了单算子输出。
+
+## 2026-12-23 MiniMax-H3 FA2 全层 FP8 推理
+
+`HcuFlashAttention2Impl.forward_varlen` 默认关闭 FP8。启动前设置 `SGLANG_ENABLE_DIFFUSION_MINIMAX_H3_FA2_FP8=1`，所有去噪步的 DiT 主干层（`blocks.<层号>.attn`）均可使用 FP8 FA2。该开关可独立于 `SGLANG_ENABLE_DIFFUSION_MINIMAX_H3_FA2_STRIDED_QKV` 启用。关闭 FP8 或条件不满足时，沿用原有 BF16 路径。
+
+该路径要求 gfx938、非因果、零 dropout 和 `packed_trailing_padding`。推理时，Q、K、V 须来自同一份交错存储，每个 BF16 视图的形状为 `[T, 7, 128]`，步长为 `[2688, 384, 1]`，T 为 64 的正整数倍。插件将整包 QKV 裁剪到 E4M3FN 有限范围后一次转换，再拆分给 FA2，输出 BF16。
+
+此前的算子验证中，序列长度 64 和 37760 的输出与对应精度的 FA2 直接调用一致。复核 8 卡 FL2VA 生成 5 秒视频的性能记录，50 个去噪步中每卡每步均调用 50 次 FP8 主核，首步按首个 GPU 步标记前的调用统计。
+
+提交前通过 L0、16 项后端测试和 18 组 CPU 检查。CPU 检查模拟设备和 FA2 调用，覆盖开关组合、层名、裁剪和布局回退。用 FFmpeg 完整解码了已有的 5、10、15 秒样片。10 秒和 15 秒未核验逐层 FP8 调用，本次未重新生成视频或评估画质。
+
 ## MiniMax-H3-Image FP32 参考图 padding 融合
 
 `SGLANG_HCU_MINIMAX_H3_IMAGE_REFERENCE_PADDING=1` 在单张 gfx936 的 2048×2048、
