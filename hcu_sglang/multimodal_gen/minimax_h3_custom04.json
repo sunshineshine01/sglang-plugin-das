@@ -1,0 +1,11 @@
+{
+  "enable_cache_dit": true,
+  "cache_dit_params": {
+    "Fn_compute_blocks": 1,
+    "Bn_compute_blocks": 0,
+    "max_warmup_steps": 4,
+    "residual_diff_threshold": 0.04,
+    "max_continuous_cached_steps": 1,
+    "enable_taylorseer": false
+  }
+}

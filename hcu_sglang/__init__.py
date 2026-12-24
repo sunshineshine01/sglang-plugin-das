@@ -64,6 +64,7 @@ def _register() -> None:
         dsa_packed_kv,
         dsa_topk,
         current_dsa,
+        csb,
         hisparse,
         dsv4_compressor,
         flashattention_backend,
@@ -136,6 +137,7 @@ def _register() -> None:
     dsa_packed_kv.register_hooks()
     dsa_topk.register_hooks()
     current_dsa.register_hooks()
+    csb.register_hooks()
     hisparse.register_hooks()
     dsv4_compressor.register_hooks()
     index_topk_share.register_hooks()

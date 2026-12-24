@@ -39,7 +39,18 @@ def around_minimax_h3_attention_init(original, attention, *args, **kwargs):
     return result
 
 
+_H3_PACKED_V = ContextVar("h3_video_value", default=None)
+
+
 def around_minimax_h3_attend(original, attention, *args, **kwargs):
+    from .minimax_h3_runtime import active
+    if (active("qk") and kwargs.get("ulysses_active") and not kwargs.get("ring_active")
+            and not attention._use_fused_qknorm_rope):
+        token = _H3_PACKED_V.set(args[3] if len(args) >= 4 else kwargs.get("v"))
+        try:
+            return original(attention, *args, **kwargs)
+        finally:
+            _H3_PACKED_V.reset(token)
     from sglang.multimodal_gen.runtime.utils.common import get_bool_env_var
 
     if (

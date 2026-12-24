@@ -234,6 +234,42 @@ def cp_all_gather_rerange_finish(handle):
     torch.cuda.current_stream().wait_event(event)
     return _interleave_cp_output(output_tensor, cp_size)
 
+_CP_KV_AG_STREAMS = {}
+
+def _get_cp_kv_ag_stream(device):
+    stream = _CP_KV_AG_STREAMS.get(device)
+    if stream is None:
+        stream = torch.cuda.Stream(device=device)
+        _CP_KV_AG_STREAMS[device] = stream
+    return stream
+
+def cp_all_gather_kv_launch(input_tensor, cp_size, forward_batch):
+    """Launch CP interleave KV all_gather on a side comm stream to overlap with Q projection."""
+    gather_index = getattr(forward_batch.attn_cp_metadata, "gather_index", None)
+    input_tensor = input_tensor.contiguous()
+    out_shape = (input_tensor.shape[0] * cp_size, *input_tensor.shape[1:])
+    with use_symmetric_memory(
+        get_parallel().attn_cp_group, disabled=not is_allocation_symmetric()
+    ):
+        output_tensor = input_tensor.new_empty(out_shape)
+    comm_stream = _get_cp_kv_ag_stream(input_tensor.device)
+    comm_stream.wait_stream(torch.cuda.current_stream())
+    input_tensor.record_stream(comm_stream)
+    output_tensor.record_stream(comm_stream)
+    with torch.cuda.stream(comm_stream):
+        attn_cp_all_gather_into_tensor(output_tensor, input_tensor)
+        event = torch.cuda.Event()
+        event.record(comm_stream)
+    return (output_tensor, input_tensor, event, cp_size, gather_index)
+
+def cp_all_gather_kv_finish(handle):
+    """Wait for side-stream CP KV all_gather and reorder into global token order."""
+    (output_tensor, _keepalive, event, cp_size, gather_index) = handle
+    torch.cuda.current_stream().wait_event(event)
+    if gather_index is not None:
+        return output_tensor[gather_index]
+    return _interleave_cp_output(output_tensor, cp_size)
+
 def cp_all_gather_rerange_output(
     input_tensor, cp_size, forward_batch, stream, *,
     chunk_large_output=False, aux_workspace_scope=None, output_buffer=None,

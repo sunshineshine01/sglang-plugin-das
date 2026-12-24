@@ -126,7 +126,8 @@ def topk_transform_ragged_v2(scores: torch.Tensor, seq_lens: torch.Tensor, *, ou
     They are invalid for that row and the buffer must have no other consumer.
     ``seq_lens`` entries must be NON-NEGATIVE, as for the paged entry point.
     """
-    if _IS_HCU:
+    from sglang.srt.environ import envs
+    if _IS_HCU and not envs.SGLANG_HCU_PREFILL_JIT_TOPK_RAGGED.get():
         from lightop import topk_transform_ragged_v2 as hcu_topk_transform_ragged_v2
         hcu_topk_transform_ragged_v2(scores, seq_lens, out_offsets=out_offsets, out_indices=out_indices, row_starts=row_starts)
         return

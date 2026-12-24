@@ -1513,7 +1513,7 @@ class SlimQuantW4A8Int8MarlinMoEMethod:
             build_hcu_w4a8_mega_moe_experts_weights(layer)
             return
         if not _use_lightop_w4a8_marlin_moe:
-            if self.use_deepep:
+            if self.use_deepep or getattr(getattr(layer, "dispatcher", None), "hcu_mori_hipc", False):
                 from deepgemm import pack_w4a8_moe_hipc_weight
 
                 if _is_hcu and get_bool_env_var("SGLANG_USE_W4A8_CONTIGUOUS_HIPC"):

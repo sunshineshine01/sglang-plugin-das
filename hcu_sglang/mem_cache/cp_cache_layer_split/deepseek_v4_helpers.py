@@ -76,7 +76,7 @@ def maybe_wait_cp_kv_swa_prefetch(pool, layer_id: int, forward_batch=None) -> No
         pool.wait_swa_prefetch(layer_id)
 
 
-def maybe_prefetch_cp_kv_extra(pool, layer_id: int, forward_batch=None) -> None:
+def maybe_prefetch_cp_kv_extra(pool, layer_id: int, forward_batch=None, *, defer_remap: bool = False) -> None:
     if _should_sync_cp_cache_layer_split(pool, forward_batch):
         ratio = pool.compression_ratios[layer_id]
         if ratio in (1, 2):
@@ -115,4 +115,13 @@ def maybe_prefetch_cp_kv_extra(pool, layer_id: int, forward_batch=None) -> None:
                 num_reqs=num_reqs,
                 read_token_capacity=read_token_capacity,
                 cache_full_read=cache_full_read,
+                defer_remap=defer_remap,
             )
+
+
+def maybe_finish_cp_kv_extra_remap(pool, layer_id: int, forward_batch=None) -> None:
+    if _should_sync_cp_cache_layer_split(pool, forward_batch):
+        ratio = pool.compression_ratios[layer_id]
+        if ratio in (1, 2):
+            core = _get_core_attn_metadata()
+            pool.finish_low_ratio_extra_remap(layer_id, core.sparse_page_indices(ratio))

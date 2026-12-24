@@ -1619,12 +1619,56 @@ class MQALayer(MqaAttentionBase):
             if q_out is not None:
                 q_out.copy_(q)
         else:
+            enable_prefill_comm_overlap = (
+                _is_hcu
+                and self.is_dsv41
+                and use_cp
+                and not unified
+                and qkv_a is not None
+                and not torch.cuda.is_current_stream_capturing()
+                and envs.SGLANG_HCU_DSV41_PREFILL_COMM_OVERLAP.get()
+            )
+            pre_indexer_prefetch = (
+                enable_prefill_comm_overlap
+                and overlap_layer_split_prefetch
+                and self.compress_ratio in (1, 2)
+                and self.indexer is not None
+                and not (
+                    forward_batch.forward_mode.is_extend()
+                    and is_in_breakable_cuda_graph()
+                    and (
+                        not getattr(attn_backend, "low_ratio_prefill_graph", False)
+                        or in_replay_tail_graph()
+                    )
+                )
+                and getattr(attn_backend.forward_metadata, "sparse_prefill_cache", None) is not None
+            )
+            defer_q_b_for_prefetch = overlap_layer_split_prefetch and not pre_indexer_prefetch
+            kv_ag_handle = None
+            if (
+                enable_prefill_comm_overlap
+                and not defer_q_b_for_prefetch
+                and not (_is_hip and not _is_hcu)
+            ):
+                from hcu_sglang.cp_token_counts import enable_cp_v2
+                from hcu_sglang.models.deepseek.current_v4.hcu_backend.compat import (
+                    is_dsa_prefill_cp_round_robin_split,
+                )
+                from hcu_sglang.models.deepseek.current_v4.hcu_backend.hcu_cp_utils import (
+                    cp_all_gather_kv_launch,
+                )
+                if not enable_cp_v2() and is_dsa_prefill_cp_round_robin_split():
+                    kv_ag_handle = cp_all_gather_kv_launch(
+                        qkv_a[..., self.q_lora_rank :],
+                        get_parallel().attn_cp_size,
+                        forward_batch,
+                    )
             q_lora, q_for_wqb = self._normalize_q_lora(q_lora)
             if _is_hip and not _is_hcu:
                 q, q_lora, fuse_q_rope = _hip.compute_q_b(
                     self, q_lora, q_for_wqb, positions, q_out, unified, use_cp
                 )
-            elif not overlap_layer_split_prefetch:
+            elif not defer_q_b_for_prefetch:
                 q = self._compute_q_b(q_for_wqb, positions, q_out)
                 fuse_q_rope = False
             if unified:
@@ -1652,15 +1696,21 @@ class MQALayer(MqaAttentionBase):
                 )
             elif use_cp:
                 # every rank writes the whole chunk's window KV with the fused fp32 store
-                if qkv_a is not None:
-                    kv = qkv_a[..., self.q_lora_rank :]
+                if kv_ag_handle is not None:
+                    from hcu_sglang.models.deepseek.current_v4.hcu_backend.hcu_cp_utils import (
+                        cp_all_gather_kv_finish,
+                    )
+                    kv = cp_all_gather_kv_finish(kv_ag_handle)
                 else:
-                    kv, _ = self.wkv(x_linear)
-                kv = cp_materialize_global_token_order(
-                    kv.contiguous(),
-                    forward_batch,
-                    torch.cuda.current_stream(),
-                )
+                    if qkv_a is not None:
+                        kv = qkv_a[..., self.q_lora_rank :]
+                    else:
+                        kv, _ = self.wkv(x_linear)
+                    kv = cp_materialize_global_token_order(
+                        kv.contiguous(),
+                        forward_batch,
+                        torch.cuda.current_stream(),
+                    )
                 tail = attn_backend.forward_metadata.late_layer_tail
                 global_positions = (
                     tail.pos_global
@@ -1718,12 +1768,24 @@ class MQALayer(MqaAttentionBase):
             ):
                 bcg_deepseek_v4_low_ratio_sources(self, x, q_lora, positions)
             else:
+                prefetched_in_low_ratio = False
+                if locals().get("pre_indexer_prefetch", False):
+                    def _do_pre_indexer_prefetch():
+                        nonlocal prefetched_in_low_ratio
+                        pool = get_token_to_kv_pool()
+                        maybe_prefetch_cp_kv_swa(pool, self.layer_id, forward_batch)
+                        maybe_prefetch_cp_kv_extra(pool, self.layer_id, forward_batch, defer_remap=True)
+                        prefetched_in_low_ratio = True
+                    pre_fn = _do_pre_indexer_prefetch
+                else:
+                    pre_fn = None
                 attn_backend.forward_low_ratio_sources(
                     layer=self,
                     x=x,
                     q_lora=q_lora,
                     positions=positions,
                     forward_batch=forward_batch,
+                    pre_indexer_prefetch_fn=pre_fn,
                 )
         else:
             use_npu_cp_full_metadata = use_cp and _is_npu
@@ -1772,9 +1834,16 @@ class MQALayer(MqaAttentionBase):
             # Keep collective order unchanged. KV and indexer sources are ready;
             # Q projection only reads q_lora and can overlap the side-stream fetch.
             pool = get_token_to_kv_pool()
-            maybe_prefetch_cp_kv_swa(pool, self.layer_id, forward_batch)
-            maybe_prefetch_cp_kv_extra(pool, self.layer_id, forward_batch)
-            q = self._compute_q_b(q_for_wqb, positions, q_out)
+            if not locals().get("prefetched_in_low_ratio", False):
+                maybe_prefetch_cp_kv_swa(pool, self.layer_id, forward_batch)
+                maybe_prefetch_cp_kv_extra(pool, self.layer_id, forward_batch)
+            else:
+                from hcu_sglang.mem_cache.cp_cache_layer_split.deepseek_v4_helpers import (
+                    maybe_finish_cp_kv_extra_remap,
+                )
+                maybe_finish_cp_kv_extra_remap(pool, self.layer_id, forward_batch)
+            if locals().get("defer_q_b_for_prefetch", True):
+                q = self._compute_q_b(q_for_wqb, positions, q_out)
 
         return q, kv
 

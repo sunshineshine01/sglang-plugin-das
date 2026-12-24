@@ -111,3 +111,5 @@ flowchart TB
 GLM5.2 INT4 的单实例配方、适配过程与历史结果边界见 [GLM5.2 INT4 适配与0518对照](glm52-int4-adaptation.md)。
 
 GLM5.2 Channel FP8 的固定版本、TP8/EP8/CP8 配方及验证范围见 [FP8 适配记录](glm52-fp8-adaptation.md)。
+
+Qwen3.5/3.6/3.8 跨平台（BW1101/BW1000）CSB 稀疏预填充注意力的架构、环境变量开关与预热 A/B 实测汇总见 [CSB 稀疏预填充注意力指南](csb-sparse-attention.md)。

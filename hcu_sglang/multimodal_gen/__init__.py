@@ -40,6 +40,17 @@ def register() -> None:
         def register(target, hook, hook_type):
             if target in rocm_targets and not current_platform.is_rocm():
                 return
+            if target.endswith(".aiter.AITerImpl.forward_varlen"):
+                try:
+                    from aiter.jit import core
+                except ModuleNotFoundError as exc:
+                    if exc.name not in {"aiter", "aiter.jit"}:
+                        raise
+                    return
+                if not hasattr(core, "ENABLE_CK"):
+                    import warnings
+                    warnings.warn("AITER forward_varlen unavailable: aiter.jit.core lacks ENABLE_CK. Use FA for diffusion.", RuntimeWarning)
+                    return
             existing = HookRegistry._hooks.get(target, ())
             if any(item[0] == hook_type and item[1] is hook for item in existing):
                 return

@@ -1,0 +1,4 @@
+/optimization_configs/
+/h3-wheel-results/
+*.zip
+*.whl

@@ -55,7 +55,8 @@ def _run_denoising_full_loop(original, stage, batch, server_args):
     from sglang.multimodal_gen.runtime.platforms import current_platform
 
     try:
-        return original(stage, batch, server_args)
+        from .minimax_h3_runtime import run_video
+        return run_video(original, stage, batch, server_args)
     finally:
         if _A2A_STAGING_BUFFERS:
             import torch
@@ -89,6 +90,8 @@ def register_hooks(registry=None) -> None:
     from hcu_sglang.multimodal_gen import minimax_h3_image_padding
 
     minimax_h3_image_padding.register_hooks(registry)
+    from .minimax_h3_runtime import register_hooks as register_h3_video
+    register_h3_video(HookRegistry, HookType.AROUND)
 
     HookRegistry.register(
         "sglang.multimodal_gen.configs.sample.minimax_h3."

@@ -1170,6 +1170,55 @@ class DeepseekV4Model(NativeDeepseekV4Model):
             residual_batch.start(forward_batch)
             hidden_states = residual_batch.set_written(state, forward_batch)
         fused_boundary = (_is_hip or _is_hcu) and _hip.fused_boundary_allowed(forward_batch, tail)
+        engram_prefetch_queue = []
+        engram_all_indices = {}
+        engram_pending = None
+        engram_stream = None
+        if (
+            _is_hcu
+            and cp_extend
+            and not _engram_takes_input_ids
+            and self.engram_hasher is not None
+            and hash_ids is not None
+            and not forward_batch.forward_mode.is_idle()
+            and not torch.cuda.is_current_stream_capturing()
+            and get_parallel().tp_size > 1
+            and get_parallel().attn_cp_size == get_parallel().tp_size
+            and envs.SGLANG_HCU_DSV41_PREFILL_COMM_OVERLAP.get()
+        ):
+            for idx in range(self.start_layer, end_layer):
+                eg = self.layers[idx].engram
+                if eg is not None and not eg.embed._shared and eg.embed.tp_size > 1:
+                    engram_prefetch_queue.append(idx)
+            if engram_prefetch_queue:
+                from sglang.srt.layers.dp_attention import attn_cp_all_gather_into_tensor
+                parallel = get_parallel()
+                local_rows = hash_ids.shape[0]
+                for idx in engram_prefetch_queue:
+                    eg = self.layers[idx].engram
+                    h_idx = hash_ids[:, eg.layer_hash_index].contiguous()
+                    all_idx = h_idx.new_empty((parallel.attn_cp_size * local_rows, *h_idx.shape[1:]))
+                    attn_cp_all_gather_into_tensor(all_idx, h_idx)
+                    engram_all_indices[idx] = (all_idx, parallel.attn_cp_rank * local_rows, local_rows)
+                engram_stream = getattr(self, "_hcu_engram_prefetch_stream", None)
+                if engram_stream is None or engram_stream.device != hash_ids.device:
+                    engram_stream = torch.cuda.Stream(device=hash_ids.device)
+                    self._hcu_engram_prefetch_stream = engram_stream
+
+                def _launch_engram_prefetch(layer_idx):
+                    eg = self.layers[layer_idx].engram
+                    all_idx, start_row, n_local = engram_all_indices[layer_idx]
+                    engram_stream.wait_stream(torch.cuda.current_stream())
+                    all_idx.record_stream(engram_stream)
+                    with torch.cuda.stream(engram_stream):
+                        vals = eg.embed._owned_rows(all_idx) if all_idx.shape[0] > 0 else eg.embed._empty(all_idx)
+                        ev = torch.cuda.Event()
+                        ev.record(engram_stream)
+                    vals.record_stream(engram_stream)
+                    return (layer_idx, vals, all_idx, ev, start_row, n_local)
+
+                engram_pending = _launch_engram_prefetch(engram_prefetch_queue.pop(0))
+
         for i in range(self.start_layer, end_layer):
             if _is_cuda:
                 layer = self.layers[i]
@@ -1244,13 +1293,37 @@ class DeepseekV4Model(NativeDeepseekV4Model):
             engram = self.layers[i].engram
             if engram is not None:
                 before_engram = state.residual
-                hidden_states = engram(
-                    state.residual,
-                    hash_ids[:, engram.layer_hash_index],
-                    forward_batch,
-                    cp_all_tokens=cp_extend,
-                    **({"input_ids": input_ids} if _engram_takes_input_ids else {}),
-                )
+                if engram_pending is not None and engram_pending[0] == i:
+                    _, eg_vals, _eg_idx_keepalive, eg_ev, eg_start, eg_local = engram_pending
+                    engram_pending = None
+                    torch.cuda.current_stream().wait_event(eg_ev)
+                    if eg_vals.shape[0] > 0 and engram.embed.tp_size > 1:
+                        eg_vals = engram.embed._reduce_owned_rows(eg_vals)
+                    eg_emb = eg_vals[eg_start : eg_start + eg_local]
+                    if state.residual.shape[0] == 0:
+                        hidden_states = state.residual
+                    else:
+                        import sglang.srt.layers.engram as _sglang_engram_mod
+                        eg_kv, _ = engram.wkv(eg_emb.flatten(-2))
+                        hidden_states = _sglang_engram_mod.engram_gate(
+                            state.residual,
+                            eg_kv,
+                            engram.q_weight,
+                            engram.k_weight,
+                            engram.eps,
+                            engram.clamp_value,
+                        )
+                    del eg_vals, _eg_idx_keepalive
+                    if engram_prefetch_queue:
+                        engram_pending = _launch_engram_prefetch(engram_prefetch_queue.pop(0))
+                else:
+                    hidden_states = engram(
+                        state.residual,
+                        hash_ids[:, engram.layer_hash_index],
+                        forward_batch,
+                        cp_all_tokens=cp_extend,
+                        **({"input_ids": input_ids} if _engram_takes_input_ids else {}),
+                    )
                 if (
                     supports_mm(self.config)
                 ):
@@ -1882,6 +1955,13 @@ def _supports_v41_vision_topology() -> bool:
         mode = get_disagg().disaggregation_mode
         if mode == "decode":
             return False
+        if mode == "null" and backend.is_megamoe():
+            return (
+                envs.SGLANG_HCU_DSV41_DP8_MEGAMOE_VISION.get()
+                and parallel.attn_cp_size == 1
+                and parallel.tp_size == parallel.attn_dp_size == parallel.moe_ep_size == 8
+                and envs.SGLANG_HCU_MEGA_MOE_RUNTIME.get().strip().lower() == "deep_gemm"
+            )
         if mode == "prefill":
             return (backend.is_none() or backend.is_deepep() or backend.is_megamoe()) and (
                 parallel.attn_cp_size == 1 or is_dsa_prefill_cp_round_robin_split()
@@ -3153,6 +3233,27 @@ class DeepseekV4ForCausalLM(NativeDeepseekV4ForCausalLM):
             logger.warning(
                 f"Some weights are not initialized from checkpoints: {unloaded_params}"
             )
+
+        if (
+            not is_nextn
+            and _is_hcu
+            and self.config.model_type == "deepseek_v41"
+            and not getattr(self, "_dp8_vision_weights_checked", False)
+            and envs.SGLANG_HCU_DSV41_DP8_MEGAMOE_VISION.get()
+            and get_disagg().disaggregation_mode == "null"
+            and get_moe_a2a_backend().is_megamoe()
+        ):
+            missing = sorted(
+                name for name in unloaded_params
+                if name.startswith(("vision.", "aligner.", "image_"))
+                or name.endswith(".gate.e_score_correction_bias_vl")
+            )
+            if self.vision is None or not self.supports_mm_embed or missing:
+                raise RuntimeError(
+                    f"V4.1 DP8 MegaMoE vision unavailable or incomplete: {missing[:8]}"
+                )
+            self._dp8_vision_weights_checked = True
+            log_info_on_rank0(logger, "V4.1 DP8 MegaMoE vision weights loaded")
 
         self.post_load_weights(is_nextn=is_nextn, weight_names=weight_names)
 

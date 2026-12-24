@@ -68,6 +68,18 @@ def minimax_batch_invariant_router_enabled():
     return os.environ.get("SGLANG_MINIMAX_BATCH_INVARIANT_ROUTER", "0") == "1"
 
 
+def mori_shared_oai_int8_enabled():
+    return os.environ.get("HCU_MORI_SHARED_OAI_INT8", "0") == "1"
+
+
+def mori_shared_oai_int8_min_rows():
+    name = "HCU_MORI_SHARED_OAI_INT8_MIN_ROWS"
+    raw = os.environ.get(name, "16")
+    if not raw.isdecimal() or int(raw) < 1:
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}")
+    return int(raw)
+
+
 CP_CACHE_LAYER_SPLIT_ENV = "HCU_PLUGIN_CP_CACHE_LAYER_SPLIT"
 
 

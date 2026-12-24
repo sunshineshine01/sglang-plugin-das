@@ -862,6 +862,7 @@ class CpCacheLayerSplitDeepSeekV4TokenToKVPool(
         num_reqs: Optional[int] = None,
         read_token_capacity: Optional[int] = None,
         cache_full_read: bool = False,
+        defer_remap: bool = False,
     ) -> None:
         """Fetch all pages read by attention or sparse-prefill dequantization."""
         ratio = self.compression_ratios[layer_id]
@@ -959,27 +960,52 @@ class CpCacheLayerSplitDeepSeekV4TokenToKVPool(
                 ):
                     self._extra_full_read_key = (ratio, source)
             self._extra_staging_layer_id = layer_id
-            if (
-                not torch.cuda.is_current_stream_capturing()
-                and selected_cache.remapped is not None
-                and selected_cache.remapped_indices_ref is indices
-                and selected_cache.remapped_indices_version == indices._version
-            ):
-                self._extra_remapped_indices = selected_cache.remapped
-            else:
-                remapped = remap_indices_to_staging(
-                    indices,
-                    selected_cache.selected_pages,
-                    pool.page_size,
-                    max_pages,
-                    static_selected_pages=selected_cache.static_selected_pages,
-                )
-                self._extra_remapped_indices = remapped
-                if not torch.cuda.is_current_stream_capturing():
-                    selected_cache.remapped = remapped
-                    selected_cache.remapped_indices_ref = indices
-                    selected_cache.remapped_indices_version = indices._version
-            self._extra_remapped_layer_id = layer_id
+            if not defer_remap:
+                if (
+                    not torch.cuda.is_current_stream_capturing()
+                    and selected_cache.remapped is not None
+                    and selected_cache.remapped_indices_ref is indices
+                    and selected_cache.remapped_indices_version == indices._version
+                ):
+                    self._extra_remapped_indices = selected_cache.remapped
+                else:
+                    remapped = remap_indices_to_staging(
+                        indices,
+                        selected_cache.selected_pages,
+                        pool.page_size,
+                        max_pages,
+                        static_selected_pages=selected_cache.static_selected_pages,
+                    )
+                    self._extra_remapped_indices = remapped
+                    if not torch.cuda.is_current_stream_capturing():
+                        selected_cache.remapped = remapped
+                        selected_cache.remapped_indices_ref = indices
+                        selected_cache.remapped_indices_version = indices._version
+                self._extra_remapped_layer_id = layer_id
+
+    def finish_low_ratio_extra_remap(self, layer_id: int, indices: torch.Tensor) -> None:
+        """Remap sparse_page_indices after indexer completes for a deferred-remap prefetch."""
+        ratio = self.compression_ratios[layer_id]
+        assert ratio in (1, 2)
+        pool = self.kv_pools[ratio]
+        assert pool is not None
+        max_pages = self._pool_num_pages(pool)
+        selected_cache = self._batch_active_pages[self._extra_family_name(ratio)]
+        assert selected_cache.selected_pages is not None
+        self._broadcast_slots.finish("extra", layer_id)
+        remapped = remap_indices_to_staging(
+            indices,
+            selected_cache.selected_pages,
+            pool.page_size,
+            max_pages,
+            static_selected_pages=selected_cache.static_selected_pages,
+        )
+        self._extra_remapped_indices = remapped
+        if not torch.cuda.is_current_stream_capturing():
+            selected_cache.remapped = remapped
+            selected_cache.remapped_indices_ref = indices
+            selected_cache.remapped_indices_version = indices._version
+        self._extra_remapped_layer_id = layer_id
 
     def _rebuild_compressed_layer_mapping_for_cp(self) -> None:
         """``compress_layer_id`` counts only layers owned by this CP rank."""

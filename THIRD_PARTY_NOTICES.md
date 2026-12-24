@@ -109,6 +109,15 @@
 - 本地路径：`hcu_sglang/jit_overlay/csrc/sparse_mla_q8kv8_prefill_sm90/dense_fp8_utils.h`、`dense_fp8_transpose_v.h`；同目录 `kernel.cuh` 文件头为 `Copyright 2025 SGLang Team` 且注明 clean-room re-implementation，不在本条目归属范围内
 - HYGON 修改：HCU 接线与 JIT 适配
 
+### semantic-block-sparse-attention / semblo（BSD-3-Clause）
+
+- 项目：Coarse Semantic Blocks (`semblo`)，`Copyright (c) 2026, Preferred Networks, Inc.`
+- 论文：Sosuke Kobayashi, Shoichiro Yamaguchi, Seiya Tokui, *Coarse Semantic Blocks for Efficient Training-Free Sparse Attention*, <https://arxiv.org/abs/2611.04313>
+- 仓库：<https://github.com/pfnet-research/semantic-block-sparse-attention>（BSD-3-Clause，全文见 [licenses/semblo.LICENSE](licenses/semblo.LICENSE)，逐字未改）
+- 引入方式：最小化抽取 CSB 稀疏预填充与解码所需的球面 k-means 索引、trivial router、theta-select、`kv_outer` 反向索引注意力、`fused_decode` 核及分页对齐辅助函数，各文件头保留原 BSD-3-Clause 版权声明，不叠加 HYGON 文件头；未引入上游 `vllm_plugin` 模型改写或评测脚手架
+- 本地路径：`hcu_sglang/layers/attention/csb/_semblo/` 下 `__init__.py`、`flat_index.py`、`trivial_router.py`、`fused_select.py`、`kv_outer.py`、`fused_decode.py`、`page_align.py`
+- HYGON 修改：包内相对导入整理，并将 `kv_outer.py` 对 `vllm.vllm_flash_attn.flash_attn_varlen_func` 的引用改接本仓 HCU 适配层 `hcu_sglang.layers.attention.csb.fa_shim.hcu_flash_attn_varlen_func`；SGLang Hook 接线与 HCU FlashAttention 适配位于同目录独立原创模块（Apache-2.0）
+
 ## 1.1 仅注释/信用引用，不构成再分发（不录许可证副本）
 
 以下位置出现过上游项目的 URL 或名称，但经逐处查看**没有逐字复制代码**，因此不录许可证全文。

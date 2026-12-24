@@ -24,6 +24,7 @@ HOSTED_TEST_MODULES = (
     "test_compare_saved_gsm8k",
     "test_cp_hicache_write_ack",
     "test_cp_prefix_consensus",
+    "test_csb_attention",
     "test_deepep_decode_rails",
     "test_dsa_index_cache_provider",
     "test_eagle_sync_hook_removed",

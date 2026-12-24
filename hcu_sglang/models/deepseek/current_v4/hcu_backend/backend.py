@@ -2008,7 +2008,7 @@ class DeepseekV4AttnBackend(AttentionBackend, C4IndexerBackendMixin, CompressorB
         if current_raw is not None:
             self.forward_metadata = current_raw
 
-    def forward_low_ratio_sources(self, *, layer, x, q_lora, positions, forward_batch: ForwardBatch, run_compressor: bool=True, run_indexer: bool=True) -> None:
+    def forward_low_ratio_sources(self, *, layer, x, q_lora, positions, forward_batch: ForwardBatch, run_compressor: bool=True, run_indexer: bool=True, pre_indexer_prefetch_fn=None) -> None:
         """Runs on every ratio 1/2 layer before its attention."""
         if forward_batch.forward_mode.is_idle():
             return
@@ -2018,7 +2018,7 @@ class DeepseekV4AttnBackend(AttentionBackend, C4IndexerBackendMixin, CompressorB
             run_compressor = False
         meta = self.forward_metadata
         if dsa_use_prefill_cp(forward_batch) and forward_batch.forward_mode.is_extend():
-            self._forward_low_ratio_sources_cp(layer=layer, x=x, q_lora=q_lora, positions=positions, forward_batch=forward_batch, run_compressor=run_compressor, run_indexer=run_indexer)
+            self._forward_low_ratio_sources_cp(layer=layer, x=x, q_lora=q_lora, positions=positions, forward_batch=forward_batch, run_compressor=run_compressor, run_indexer=run_indexer, pre_indexer_prefetch_fn=pre_indexer_prefetch_fn)
             return
         hoisted_req = getattr(meta, 'low_ratio_req_indices', None)
         hoisted_pos = getattr(meta, 'low_ratio_pos_i64', None)
@@ -2047,7 +2047,7 @@ class DeepseekV4AttnBackend(AttentionBackend, C4IndexerBackendMixin, CompressorB
         if run_indexer and layer.indexer is not None:
             self._low_ratio_index_topk(layer, x, q_lora, req, pos, forward_batch)
 
-    def _forward_low_ratio_sources_cp(self, *, layer, x, q_lora, positions, forward_batch, run_compressor, run_indexer) -> None:
+    def _forward_low_ratio_sources_cp(self, *, layer, x, q_lora, positions, forward_batch, run_compressor, run_indexer, pre_indexer_prefetch_fn=None) -> None:
         cp_meta = forward_batch.attn_cp_metadata
         total = sum(_as_int_list(forward_batch.extend_seq_lens_cpu)) if _is_hcu else int(cp_meta.total_seq_lens)
         tail = self.forward_metadata.late_layer_tail
@@ -2060,10 +2060,17 @@ class DeepseekV4AttnBackend(AttentionBackend, C4IndexerBackendMixin, CompressorB
             pos_global = forward_batch.positions[:total].to(torch.int64)
         num_local = sum(q_lens_cpu)
         if run_compressor and layer.compressor is not None:
+            cp_size = get_parallel().attn_cp_size
             project_local = (
-                _is_hcu and envs.SGLANG_OPT_DSV41_CP_LOCAL_COMPRESSOR_PROJECTION.get()
+                _is_hcu
+                and (
+                    envs.SGLANG_OPT_DSV41_CP_LOCAL_COMPRESSOR_PROJECTION.get()
+                    or envs.SGLANG_HCU_DSV41_PREFILL_COMM_OVERLAP.get()
+                )
                 and getattr(forward_batch, "encoder_swa_compress_rows", None) is None
-                and x.shape[0] == 4096 and total == 4096 * get_parallel().attn_cp_size
+                and getattr(cp_meta, "gather_index", None) is None
+                and x.shape[0] > 0
+                and x.shape[0] * cp_size >= total
             )
             payload = layer.compressor.project_packed(x) if project_local else x
             payload = payload.contiguous()
@@ -2105,6 +2112,8 @@ class DeepseekV4AttnBackend(AttentionBackend, C4IndexerBackendMixin, CompressorB
                 projected=projected, fuse_index_store=x.is_cuda and _supports_index_k_rope_pack(),
                 fuse_rope_fq_store=True,
             )
+        if pre_indexer_prefetch_fn is not None and run_indexer and layer.indexer is not None:
+            pre_indexer_prefetch_fn()
         if run_indexer and layer.indexer is not None:
             if not _is_hcu:
                 self._low_ratio_index_topk(layer, x[:num_local], q_lora[:num_local], None, positions[:num_local].to(torch.int64), forward_batch, rows_per_request=q_lens_cpu)

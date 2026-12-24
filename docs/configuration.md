@@ -108,7 +108,7 @@ Diffusion 注册器默认增加 fallback Hook，`stock` 下不增加。与 SRT �
 |---|---|---|
 | `SGLANG_QWEN4_COMPACT_PREFILL` | bool / false | 纯 EXTEND/IDLE 使用 SUM_LEN，idle rank 保留一行；TP=DP=EP、attention TP/CP=1、Gatherv、无 A2A/TBO、disabled prefill Graph |
 | `SGLANG_QWEN4_LOCAL_ROUTING` | bool / false | compact prefill 在量化前的本 rank BF16 输入上选专家；要求非融合 shared expert |
-| `SGLANG_QWEN4_ROUTED_INT8` | bool / false | 局部 routing 后传输 INT8 codes/scales，直接交给支持预量化的 AITER moe_c 一次 |
+| `SGLANG_QWEN4_ROUTED_INT8` | bool / false | 局部路由后，独立共享专家使用原精度聚合的激活，路由专家使用聚合后按 token 量化的 INT8 codes/scales。没有共享专家时仍传输 INT8 codes/scales。要求量化方法支持预量化输入 |
 | `SGLANG_HCU_QWEN4_VERIFY_MOE_FUSION` | bool / false | 对 gfx936 上 Qwen4-35B-A3B BF16 TP2 的四 token/请求 TARGET_VERIFY 启用 Triton TopK、清零和排序融合，覆盖 BS1–64。要求使用 `SGLANG_USE_FUSED_TOPK_SOFTMAX=1` 的 Lightop TopK 和 `SGLANG_ROCM_USE_AITER_MOE=1` 的 AITER W16A16。切换后重启服务并重新捕获 Graph。 |
 | `SGLANG_ENABLE_DP_GATHER_INT8` | bool / false | Qwen4 FFN 的独立 INT8 transport 入口；SUM_LEN/Gatherv、支持预量化的 quant method |
 | `SGLANG_MOE_C_NATIVE_SORT` | bool / false | E129/top-k10、HIP、支持的 block size 使用保留 drop-route 的 native sort；依赖 AITER sorting/conversion API |
@@ -173,6 +173,18 @@ V3 的外部运行时输出实际引入 `HCU_PLUGIN_MINIMAX_OPT`，由 `--minima
 | 原配方别名 | `--nsa-prefill-backend` / `--nsa-decode-backend` 使用原 deprecated alias action，写入当前 DSA 字段，未指定时不覆盖 canonical 默认值 |
 
 后端初始化日志记录 requested/selected transport、disabled、ranks与world size。参数解析通过不代表 communicator 初始化或模型正确；IPC、Fabric、Graph及各组拓扑分别验收，见[开发记录](hcu-sglang-development.md)。
+
+### MiniMax Mori 共享专家激活与量化
+
+`HCU_MORI_SHARED_OAI_INT8` 默认为 `0`。各进程在构造 Mori dispatcher 时读取，
+设为 `1` 后尝试使用 LightOp 的连续 SwiGLU-OAI 与逐行 INT8 融合算子。
+Prefill 需要 normal 和 `HCU_MORI_PREFILL_SHARED_OVERLAP=1`。
+Decode 需要 low_latency、`HCU_MORI_SPLIT_LL=1` 和已启用的共享专家重叠。
+两个进程可分别设置。`HCU_MORI_SHARED_OAI_INT8_MIN_ROWS` 是每卡每次调用的
+最少输入行数，使用正整数，默认 16。设为 1 可对照全部非空批次。
+以日志中 `HCU Mori Prefill` 或 `HCU Mori Decode` 的
+`shared expert uses LightOp OAI INT8 quantization` 确认成功调用。
+该选项不改变路由专家的量化配置。移除开关并重启对应服务即可恢复原路径。
 
 ### MiniMax MoE 路由精度回放
 
