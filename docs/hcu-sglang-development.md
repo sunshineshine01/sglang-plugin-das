@@ -109,6 +109,7 @@
 
 - [附录：布局、操作方式与汇总](#附录布局操作方式与汇总)
 - [2026-12-15 LTX-2.3 VAE 空间分块并行解码](#2026-12-15-ltx-23-vae-空间分块并行解码)
+- [2026-12-24 W4A8 专家权重延迟转置](#2026-12-24-w4a8-专家权重延迟转置)
 
 两份早期独立开发记录已全文收录（卷内同链）。历史结果不代表当前代码已重新验证。
 
@@ -8313,3 +8314,32 @@ Decode 仅处理普通解码和目标验证。移除相应开关并重启服务�
 - 整模验证使用 SGLang 0.5.22、HCU 插件 `003865` 加相同运行时补丁、adapter `9cfdbd`、DeepGEMM `90a62b`、主模型与 DSpark 5 均用 MegaMoE。1017 FP8 的 4 个纯色图片请求与 4 个文本请求混合并发，8 条回答均符合预期。
 - 1214 FP8 在 8 张 96 GiB HCU 上使用 Engram 主机表，开启视觉后红、蓝两图识别正确。EvalScope 1.16.0 使用 64 并发、`reasoning_effort=max`，RealWorldQA 答对 642/765（83.92%），MathVista 答对 852/1000（85.20%）。两套共 1765 条，全部正常结束且有最终回答。
 - 尚未用 `main` 对应的 SGLang 1.0.0 整镜重测，也未验证 W4A8 或单机 CP8 视觉输入。
+
+## 2026-12-24 W4A8 专家权重延迟转置
+
+同步 [release PR #417](https://github.com/HYGON-AI/sglang-plugin-das/pull/417) 到 `main`。主模型的每个 EP rank 原先在确定专家归属前执行 `loaded_weight.t().contiguous()`。现在 `slimquant_w4a8_marlin.py` 让原生路由先解析本地目标，在首次进入本卡 `_weight_loader_impl` 时转换，同一调用中的本地副本复用结果。非标准加载入口保留即时转换。回退可恢复原插件并重启。
+
+`main` 依赖 SGLang 1.0.0，FusedMoE 通过 `_weight_loader_expert_ids` 解析本地槽位。DSPARK 在构造 draft 层后设置 `uses_expert_location=False`，避免套用主模型的 EPLB 映射。旧版保留 `_weight_loader_physical` 路径。未引入 release 分支独有的 draft 副本映射。
+
+本次用 Python 3.12、CPU 张量和两版 FusedMoE 源码（官方 v1.0.0、容器 0.5.22）分别运行 `tests/runtime/dspark_expert_loading_cpu.py` 和 `tests/runtime/compressed_w4a8_loader.py`。两版均通过 10 项专家加载测试和 4 个布局用例，覆盖非本地跳过、同卡副本复用、DSPARK 及 TP 切分。测试抽取原生加载方法，未在 1.0.0 整镜运行模型、GSM8K 或吞吐测试。
+
+### 0.5.22 历史实测
+
+以下数据来自 #417 的 8 卡 HCU 环境，模型为 DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8。Prefill 使用 TP8、CP8、EP8、64 个冗余专家和 Engram `per_rank`。主模型与 DSPARK 取 rank 0 日志，总耗时从调用启动脚本到首次收到 `/health` HTTP 200，单位为秒。
+
+| 运行 | 主模型 | 加载开始至页缓存清理完成（约） | DSPARK | 启动总耗时 |
+| --- | ---: | ---: | ---: | ---: |
+| 原版 A1 | 310.87 | 29 | 20.54 | 531.503 |
+| 原版 A2 | 443.86 | 161 | 20.94 | 590.471 |
+| 延迟转置 B | 282.79 | 170 | 7.99 | 449.381 |
+
+B 比 A1、A2 分别节省 15.5% 和 23.9%。A2 与 B 的页缓存清理耗时较接近。B 只运行一次，缓存状态未完全控制。
+
+另一次 IFB 精度验证使用 Attention DP8、TP8、EP8、DSPARK block 5、完整 Decode Graph、Engram `shared`，并额外适配 MegaMoE 空闲 rank。EvalScope 运行 GSM8K 全集，0-shot、batch 64、温度 0，关闭思考和模拟接受。答对 1,281/1,319 题（97.12%），38 道错题包含 1 道输出截断。未做同配置原版精度对照，不能据此判断精度差值。空闲 rank 适配不在本次提交中。
+## 2026-12-24 MiniMax M3.1 DSpark 的 HIP Verify 初始化
+
+同步 SGLang 1.0.0 发布线 [PR #420](https://github.com/HYGON-AI/sglang-plugin-das/pull/420) 的修复。HCU Adapter 暴露 CUDA 语义时，上游稀疏注意力后端可能跳过 HIP 辅助模块导入和实例初始化。插件仅恢复 `is_hip` 时，Target Verify 捕图会在调用 `_hip.verify_num_draft` 时遇到未定义的 `_hip`。
+
+保留原有 HIP、DSpark 和线性草稿链检查。缺少模块绑定时补齐 `_hip`，对每个需要恢复的实例调用上游 `init_sparse_backend`，初始化成功后设置 `is_hip`。沿用 SGLang 的推测解码参数。
+
+基于 main 的 `6e3d66b`，在 SGLang 1.0.0 和 gfx938 环境运行 MiniMax M3.1 相关单测，60 项通过，覆盖逐实例初始化、非 DSpark 跳过和分叉草稿拒绝。八卡模型捕图和请求验证在 #420 发布线完成，本分支核对修复与测试文件一致，未重复整模测试。

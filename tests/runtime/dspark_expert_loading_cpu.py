@@ -27,6 +27,10 @@ def selected_class(path, name, names, namespace, base=None):
         raise AssertionError((name, names))
     cls.bases = [] if base is None else [ast.Name(id="FixtureBase", ctx=ast.Load())]
     namespace["FixtureBase"] = base
+    if name == "HCUW4A8Int8DeepEPMoEMethod":
+        helpers = [node for node in tree.body if getattr(node, "name", None)
+                   in {"_DeferredW4A8Transpose", "_load_local_w4a8"}]
+        exec(compile(ast.Module(body=helpers, type_ignores=[]), str(path), "exec"), namespace)
     module = ast.Module(body=[ast.ImportFrom(module="__future__",
         names=[ast.alias(name="annotations")], level=0), cls], type_ignores=[])
     ast.fix_missing_locations(module)
@@ -46,7 +50,7 @@ class Location:
 
 
 def fixture(*, rank=0, stage=0, tp_rank=0, tp_size=1, metadata=True,
-            draft=True, global_experts=False, shared=0):
+            draft=True, global_experts=False, shared=0, native_loader=False):
     location = Location() if metadata else None
     namespace = dict(torch=torch, Enum=Enum,
         get_global_expert_location_metadata=lambda: location,
@@ -61,8 +65,14 @@ def fixture(*, rank=0, stage=0, tp_rank=0, tp_size=1, metadata=True,
     tree = ast.parse(path.read_text(encoding="utf-8"))
     enum = next(n for n in tree.body if getattr(n, "name", None) == "FusedMoeWeightScaleSupported")
     exec(compile(ast.Module(body=[enum], type_ignores=[]), str(path), "exec"), namespace)
-    native = selected_class(path, "FusedMoE", {
-        "weight_loader", "_weight_loader_physical", "_weight_loader_impl",
+    new_router = any(getattr(n, "name", None) == "_weight_layout_method" for n in tree.body)
+    routing = {"_weight_loader_physical"}
+    if new_router:
+        routing = {"_weight_loader_expert_ids", "_local_routed_expert_ids"}
+        layout = next(n for n in tree.body if getattr(n, "name", None) == "_weight_layout_method")
+        exec(compile(ast.Module(body=[layout], type_ignores=[]), str(path), "exec"), namespace)
+    native = selected_class(path, "FusedMoE", routing | {
+        "weight_loader", "_weight_loader_impl",
         "_map_global_expert_id_to_local_expert_id", "_load_gguf_weight",
         "_load_model_weight_or_group_weight_scale", "_load_per_channel_weight_scale",
         "_load_w13", "_load_w2", "_load_single_value",
@@ -75,6 +85,9 @@ def fixture(*, rank=0, stage=0, tp_rank=0, tp_size=1, metadata=True,
     for name in vars(native):
         if callable(getattr(native, name)):
             setattr(layer, name, getattr(native, name).__get__(layer))
+    if new_router:
+        layer.uses_expert_location = not draft
+        layer._maybe_load_bf16_shared_expert_as_fp4 = Mock(return_value=False)
     layer._expert_storage_rank = rank
     layer._num_local_routed = 16
     layer._num_global_routed = 128
@@ -96,7 +109,7 @@ def fixture(*, rank=0, stage=0, tp_rank=0, tp_size=1, metadata=True,
     layer._maybe_load_fp8_shared_expert_as_fp4 = Mock(return_value=False)
     original = Mock(wraps=layer.weight_loader)
     quant.create_weights(layer, 128 + shared if global_experts else 16 + shared,
-                         16, 16 // tp_size, torch.bfloat16, weight_loader=original)
+                         16, 16 // tp_size, torch.bfloat16, weight_loader=layer.weight_loader if native_loader else original)
     if draft is not None:
         layer._skip_expert_location = draft
     if global_experts:
@@ -127,7 +140,7 @@ def load_expert(f, expert, *, positional=False):
                                     shard_id=role, expert_id=expert)
 
 
-@unittest.skipUnless(os.environ.get("SGLANG_OFFICIAL_ROOT"), "requires official 0.5.22 source")
+@unittest.skipUnless(os.environ.get("SGLANG_OFFICIAL_ROOT"), "requires official SGLang source")
 class ExpertLoadingTests(unittest.TestCase):
     def assert_expert(self, f, expert, local):
         for role in ("w1", "w3", "w2"):
@@ -145,6 +158,26 @@ class ExpertLoadingTests(unittest.TestCase):
                     expected = expected[width * f.layer.moe_tp_rank:
                                         width * (f.layer.moe_tp_rank + 1)]
                 self.assertTrue(torch.equal(actual, expected), (expert, local, role, suffix))
+
+    def test_defer_until_first_local_replica(self):
+        for draft in (False, True):
+            with self.subTest(draft=draft):
+                f = fixture(draft=draft, native_loader=True)
+                mapping = {0: [32], 1: [18, 3, 9]}
+                f.location.logical_to_all_physical = lambda _, i, __: mapping[i]
+                p = f.layer.w2_weight_packed
+                value = checkpoint(1, "w2", "weight_packed")
+                source = Mock(wraps=value)
+                remote_id, local_id = (32, 3) if draft else (0, 1)
+                p.weight_loader(p, source, "w2_weight_packed", shard_id="w2", expert_id=remote_id)
+                source.t.assert_not_called()
+                p.weight_loader(p, source, "w2_weight_packed", shard_id="w2", expert_id=local_id)
+                source.t.assert_called_once_with()
+                self.assertTrue(torch.equal(p[3], value.t()))
+                if draft:
+                    self.assertTrue(torch.all(p[9] == -1))
+                else:
+                    self.assertTrue(torch.equal(p[9], value.t()))
 
     def test_draft_all_ep_ranks_and_stages_keep_logical_ids(self):
         for stage in (0, 2):
@@ -176,6 +209,7 @@ class ExpertLoadingTests(unittest.TestCase):
         load_expert(f, 7)
         self.assert_expert(f, 7, 7)
         f.layer._skip_expert_location = False
+        f.layer.uses_expert_location = True
         load_expert(f, 88)
         self.assert_expert(f, 88, 7)
         self.assertEqual(len(f.location.calls), 6)

@@ -20,6 +20,9 @@ for key in ['CHANNEL','GROUP','BLOCK','TENSOR']:setattr(g['FusedMoeWeightScaleSu
 body=ast.Module(body=[ast.ImportFrom(module='__future__',names=[ast.alias(name='annotations')],level=0),ast.ClassDef(name='NativeLoader',bases=[],keywords=[],body=functions,decorator_list=[])],type_ignores=[])
 exec(compile(ast.fix_missing_locations(body),'<actual-native-loader-ast>','exec'),g)
 Loader=g['NativeLoader']
+for node in ntree.body:
+ if isinstance(node,ast.FunctionDef) and node.name=='_weight_layout_method':
+  exec(compile(ast.Module(body=[node],type_ignores=[]),'<weight-layout-method>','exec'),g)
 def get_method(fixed):
  f=ast.parse(ast.unparse(factory)).body[0]
  wrapper=next(n for n in method.body if isinstance(n,ast.FunctionDef) and n.name=='_load_compressed_weight')
@@ -33,6 +36,7 @@ def get_method(fixed):
  return g['Method']()
 def run(fixed,tp,rank,inter,hidden):
  m=get_method(fixed);owner=Loader();owner.quant_method=m;owner.scheme=None;owner.use_flashinfer_trtllm_moe=False;owner.use_triton_kernels=False;owner.use_padded_loading=False;owner.use_presharded_weights=False;owner.moe_tp_size=tp;owner.moe_tp_rank=rank;owner.moe_runner_config=types.SimpleNamespace(is_gated=True);owner.quant_config=types.SimpleNamespace(get_name=lambda:'compressed-tensors')
+ owner._maybe_load_bf16_shared_expert_as_fp4=lambda **k:False
  owner._load_gguf_weight=lambda *a:False;owner._maybe_load_fp8_shared_expert_as_fp4=lambda **k:False
  layer=torch.nn.Module();m.create_weights(layer,1,hidden,inter//tp,torch.float32,weight_loader=owner._weight_loader_impl)
  records=[]

@@ -224,6 +224,8 @@ class DSparkV4StageMixin:
         )
         # Draft stage IDs overlap target layers, but draft experts are not EPLB-reordered.
         self.mlp.experts._skip_expert_location = True
+        if hasattr(self.mlp.experts, "uses_expert_location"):
+            self.mlp.experts.uses_expert_location = False
         self.stage_id = stage_id
         self.dim = config.hidden_size
 
